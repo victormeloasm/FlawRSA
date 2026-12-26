@@ -1,27 +1,125 @@
 # FlawRSA 1.0.0
 
-A lightweight, synthetic RSA-2048 challenge generator. It only generates
-disposable keys. There is no public-key import, third-party key analysis,
-factoring, solver, seed recovery, or private-key recovery interface.
+**Educational RSA-2048 cryptanalysis challenge generator for Linux, written in C++23.**
 
-**Never use these keys for security. Category 9 deliberately publishes its
-disposable prime factors in a public database.** Running --rand or -rand
-can select category 9; running --all attempts it.
+FlawRSA generates disposable, self-contained RSA challenges for studying why
+correct key generation matters. Each challenge has an exactly 2048-bit
+modulus and is constructed for one of nine defined categories, with
+mathematical checks applied before export. TXT challenge files contain public
+parameters only. The application has no key import, solver, or private-key
+recovery interface and does not analyze third-party keys.
 
-## Build
+Built with Clang++ and LLD, using OpenSSL, libsodium, and libcurl. Licensed
+under the MIT License.
 
-Linux, Clang++ with C++23 support, LLD, GNU Make, pkg-config,
-OpenSSL >= 3.0, libsodium, and libcurl >= 7.85 development headers.
-Python 3 (standard library only) is optional and used for CLI tests.
-No additional direct third-party dependencies are introduced.
+## 📘 Technical manual — 50 pages
+
+### [Read the FlawRSA Technical Manual (PDF)](FlawRSA-Technical-Manual-v1.0.0.pdf)
+
+**[Download the English PDF directly](https://raw.githubusercontent.com/victormeloasm/FlawRSA/main/FlawRSA-Technical-Manual-v1.0.0.pdf)**
+
+The accompanying manual covers RSA foundations, all nine challenge
+categories, the relevant number-theoretic methods, worked examples with
+synthetic keys, diagrams, laboratory exercises and answers, implementation
+details, validation methodology, references, and a glossary. It includes two
+complete, previously solved disposable RSA-2048 specimens.
+
+> [!WARNING]
+> **FlawRSA keys are deliberately unsuitable for real-world security.**
+> Use this project only for education and experiments with disposable
+> synthetic material. Category 9 publishes its prime factors to a public
+> database. Both `--rand` (including its `-rand` alias) and `--all` can
+> attempt publication. Use `--rand-offline` when no network operation or
+> publication is desired.
+
+## Contents
+
+- [Download and build](#download-and-build)
+- [Usage and output](#usage)
+- [Challenge categories and validation](#category-definitions-and-measured-validation)
+- [Random selection and FactorDB](#random-selection-and-factordb)
+- [Memory management](#memory-management)
+- [Automated tests](#tests)
+- [Source layout](#source-layout)
+- [Release validation](#release-validation)
+- [License](#license)
+
+## Download and build
+
+### 1. Install dependencies (Ubuntu / Debian)
+
+On a recent Linux distribution, install the compiler, linker, build tools,
+and development headers:
+
+```sh
+sudo apt update
+sudo apt install git clang lld make pkg-config libssl-dev libsodium-dev libcurl4-openssl-dev python3
+```
+
+| Required component | Purpose |
+|---|---|
+| Clang++ with C++23 support | C++ compiler |
+| LLD | Linker |
+| GNU Make and pkg-config | Build automation and dependency discovery |
+| OpenSSL 3.0 or later | Arbitrary-precision arithmetic, prime generation, CSPRNG, and RSA key generation |
+| libsodium | Uniform random category selection |
+| libcurl 7.85 or later | HTTPS factor submission |
+| Python 3 | Optional; CLI test harness using the standard library |
+
+Package versions depend on the distribution release. Check that the installed
+compiler supports C++23 and that pkg-config finds the required libraries:
+
+```sh
+clang++ --version
+ld.lld --version
+pkg-config --modversion openssl libsodium libcurl
+```
+
+### 2. Download the source
+
+Clone the official repository:
+
+```sh
+git clone https://github.com/victormeloasm/FlawRSA.git
+cd FlawRSA
+```
+
+Alternatively, [download the source ZIP](https://github.com/victormeloasm/FlawRSA/archive/refs/heads/main.zip),
+extract it, and enter the extracted project directory. The manual is
+included in the repository.
+
+### 3. Compile
+
+From the directory containing the Makefile:
 
 ```sh
 make
+```
+
+The release target produces the executable `FlawRSA`. The Makefile uses
+`clang++`, `-std=c++23`, `-O3`, `-fuse-ld=lld`, and the warning flags
+`-Wall -Wextra -Wpedantic -Wconversion -Wshadow`. It obtains compiler and
+linker options for OpenSSL, libsodium, and libcurl from pkg-config.
+
+No CMake, Conan, vcpkg, or separate configuration step is required. No root privileges are needed to compile or run FlawRSA.
+
+### 4. Verify the executable
+
+```sh
+./FlawRSA --version
+./FlawRSA --help
+./FlawRSA --list
+```
+
+To build a separate debug binary or remove generated executables:
+
+```sh
 make debug
 make clean
 ```
 
-The debug target builds a separate FlawRSA-debug executable with -O0 -g3.
+The debug target produces `FlawRSA-debug` with `-O0 -g3`.
+See [Tests](#tests) for the automated test targets.
 
 ## Usage
 
@@ -36,6 +134,24 @@ The debug target builds a separate FlawRSA-debug executable with -O0 -g3.
 ./FlawRSA --clean
 ./FlawRSA --version
 ```
+
+| Command | Behaviour |
+|---|---|
+| `--help` | Show command-line help |
+| `--list` | List the nine challenge categories and their IDs |
+| `--flaw ID` | Generate one challenge in the selected category (IDs 1–9) |
+| `--rand`, `-rand` | Randomly choose a category, without printing its ID |
+| `--rand-offline` | Randomly choose one of the eight offline categories |
+| `--all` | Attempt all nine categories, writing separate named TXT files |
+| `--clean` | Remove reserved challenge TXT files from the current directory |
+| `--version` | Print the program version |
+
+For a first offline exercise, run `./FlawRSA --rand-offline` and open the
+resulting `challenge.txt`. For a specific exercise, select the category
+listed in the technical manual. Run challenges from a dedicated working
+directory; exported files are written relative to the current directory.
+
+### Output format and file handling
 
 Explicit and random selection both write challenge.txt. Every successfully
 exported key has exactly a 2048-bit modulus. The output is plain text:
@@ -172,8 +288,10 @@ A connection or response failure can happen after the service has
 already committed the submission. Discarding a local challenge does not
 delete any published factors. Explicit --flaw 9 reports a submission
 failure; --all reports progress for each category, attempts all nine, and
-returns nonzero if any fail. Older output files remain unchanged when a category fails. The
-live service's response behavior has not been tested.
+returns nonzero if any fail. Older output files remain unchanged when a
+category fails. The automated suites do not test the live service; the owner reported a successful live
+submission in version 0.2.2. Future network and service behavior are not
+guaranteed.
 
 API reference: https://factordb.com/api.php (report_factors).
 
@@ -209,6 +327,12 @@ make stress STRESS_ROUNDS=10
 make sanitize     # build and run offline unit and CLI tests with ASan + UBSan
 ```
 
+To rebuild and run the complete local validation sequence:
+
+```sh
+make clean && make && make test && make test-full && make sanitize && make stress
+```
+
 The tests also independently check the intended mathematical predicates,
 global cross-category coprimality, cleanup of exactly the reserved files,
 and preservation of unrelated files, symlinks, and directories.
@@ -216,6 +340,23 @@ and preservation of unrelated files, symlinks, and directories.
 The normal, debug, unit-test, mock CLI, and sanitizer binaries are separate.
 The tests do not attempt to recover unknown keys or look up any factors.
 Only synthetic factors held by the generator are checked in unit tests.
+
+## Source layout
+
+| Path | Purpose |
+|---|---|
+| `main.cpp` | CLI, file export, and cleanup |
+| `rsa.cpp` | Synthetic RSA parameter generation and validation |
+| `challenge.hpp` | Shared challenge types and interfaces |
+| `selection.hpp` | Category selection logic |
+| `factordb.cpp` | HTTPS submission and response confirmation |
+| `tests/unit.cpp` | Mathematical and unit tests |
+| `tests/test_cli.py` | Integration tests for the CLI |
+| `tests/mock_factordb.cpp` | Offline FactorDB test substitute |
+| `Makefile` | Release, debug, testing, sanitizer, and cleanup targets |
+| [Technical manual](FlawRSA-Technical-Manual-v1.0.0.pdf) | 50-page English PDF |
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
+| [LICENSE](LICENSE) | MIT License |
 
 ## Release validation
 
@@ -230,8 +371,8 @@ string, documentation, and license; the generator and tests are otherwise
 identical to the tested release candidate. No additional build or
 runtime tests were performed during release packaging.
 
-See CHANGELOG.md for changes.
+See [CHANGELOG.md](CHANGELOG.md) for changes.
 
 ## License
 
-FlawRSA is distributed under the MIT License. See LICENSE.
+FlawRSA is distributed under the [MIT License](LICENSE).
